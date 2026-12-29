@@ -1,0 +1,157 @@
+namespace validate
+
+/// A value handed to a schema.
+///
+/// This is the neutral shape the validator works on. A JSON body, a query
+/// string, a form and a config map all arrive here, so the checker never
+/// knows or cares where the data came from.
+pub enum Value {
+    Null,
+    Bool { flag: bool },
+    Int { num: i64 },
+    Float { num: f64 },
+    Str { text: str },
+    List { items: Vec<Value> },
+    Map { entries: Map<str, Value> },
+}
+
+pub fn Value.null() -> Value { Value.Null }
+
+pub fn Value.of_bool(flag: bool) -> Value { Value.Bool { flag } }
+
+pub fn Value.of_int(num: i64) -> Value { Value.Int { num } }
+
+pub fn Value.of_float(num: f64) -> Value { Value.Float { num } }
+
+pub fn Value.of_str(text: str) -> Value { Value.Str { text: text.clone() } }
+
+pub fn Value.empty_list() -> Value { Value.List { items: Vec.new<Value>() } }
+
+pub fn Value.empty_map() -> Value { Value.Map { entries: Map.new<str, Value>() } }
+
+/// The name a person would use for this kind of value, for error messages.
+pub fn Value.kind_name(v: Value) -> str {
+    match v {
+        Value.Null => "nothing",
+        Value.Bool { .. } => "a true or false",
+        Value.Int { .. } => "a whole number",
+        Value.Float { .. } => "a number",
+        Value.Str { .. } => "text",
+        Value.List { .. } => "a list",
+        Value.Map { .. } => "an object",
+    }
+}
+
+/// The value as text, shortened so a long input does not swallow the message.
+pub fn Value.show(v: Value) -> str {
+    match v {
+        Value.Null => "nothing",
+        Value.Bool { flag } => if flag { "true" } else { "false" },
+        Value.Int { num } => std.text.show(num),
+        Value.Float { num } => std.text.show(num),
+        Value.Str { text } => {
+            let t = text.trim()
+            if t.len() > 40 {
+                "\"${t[0..40]}...\""
+            } else {
+                "\"${t}\""
+            }
+        },
+        Value.List { items } => "a list of ${std.text.show(items.len())}",
+        Value.Map { entries } => "an object with ${std.text.show(entries.len())} fields",
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    if v is .Bool { flag } {
+        return .Some(flag)
+    }
+    .None
+}
+
+pub fn Value.as_int(v: Value) -> Option<i64> {
+    if v is .Int { num } {
+        return .Some(num)
+    }
+    .None
+}
+
+pub fn Value.as_float(v: Value) -> Option<f64> {
+    if v is .Float { num } {
+        return .Some(num)
+    }
+    if v is .Int { num } {
+        return .Some(num.to_f64())
+    }
+    .None
+}
+
+pub fn Value.as_str(v: Value) -> Option<str> {
+    if v is .Str { text } {
+        return .Some(text.clone())
+    }
+    .None
+}
+
+pub fn Value.as_list(v: Value) -> Option<Vec<Value>> {
+    if v is .List { items } {
+        return .Some(items.clone())
+    }
+    .None
+}
+
+pub fn Value.as_map(v: Value) -> Option<Map<str, Value>> {
+    if v is .Map { entries } {
+        return .Some(entries.clone())
+    }
+    .None
+}
+
+/// Look one field up. Handy after a check passes.
+pub fn Value.get(v: Value, key: str) -> Option<Value> {
+    if v is .Map { entries } {
+        if entries.lookup(key) is .Some(found) {
+            return .Some(found.clone())
+        }
+    }
+    .None
+}
+
+/// Look one item up by position.
+pub fn Value.at(v: Value, index: u64) -> Option<Value> {
+    if v is .List { items } {
+        if index < items.len() {
+            return .Some(items[index].clone())
+        }
+    }
+    .None
+}
+
+pub fn Value.len(v: Value) -> u64 {
+    match v {
+        Value.List { items } => items.len(),
+        Value.Map { entries } => entries.len(),
+        Value.Str { text } => char_count(text),
+        _ => 0,
+    }
+}
+
+/// Count characters, not bytes, so Arabic and emoji count the way a person
+/// would count them.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        n += 1
+    }
+    n
+}
+
+/// Wrap a map as a value. Build the map first, then wrap it.
+pub fn Value.map_of(move entries: Map<str, Value>) -> Value {
+    Value.Map { entries }
+}
+
+/// Wrap a list as a value.
+pub fn Value.list_of(move items: Vec<Value>) -> Value {
+    Value.List { items }
+}

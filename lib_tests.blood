@@ -1,0 +1,188 @@
+namespace validate
+
+fn object_of(pairs: Vec<(str, Value)>) -> Value {
+    let entries = Map.new<str, Value>()
+    for p in pairs {
+        entries.insert(p.0.clone(), p.1.clone())
+    }
+    Value.map_of(move entries)
+}
+
+fn field(v: Value, key: str) -> Value {
+    v.get(key).unwrap_or(Value.Null)
+}
+
+fn item(v: Value, i: u64) -> Value {
+    v.at(i).unwrap_or(Value.Null)
+}
+
+fn list_of(items: Vec<Value>) -> Value {
+    let out = Vec.new<Value>()
+    for v in items {
+        out.push(v.clone())
+    }
+    Value.list_of(move out)
+}
+
+test "a value reads back as the thing it holds" {
+    assert Value.of_int(7).as_int() == .Some(7)
+    assert Value.of_float(1.5).as_float() == .Some(1.5)
+    assert Value.of_float(1.5).as_int() == .None
+    assert Value.of_bool(true).as_bool() == .Some(true)
+    assert Value.of_str("hi").as_str() == .Some("hi")
+    assert Value.Null.as_str() == .None
+    assert Value.of_str("hi").kind_name() == "text"
+    assert Value.of_int(3).kind_name() == "a whole number"
+}
+
+test "a value walks to a nested place" {
+    let input = object_of([
+        ("user", object_of([("city", Value.of_str("Cairo"))])),
+        ("tags", list_of([Value.of_str("a"), Value.of_str("b")])),
+    ])
+    assert field(field(input, "user"), "city").as_str() == .Some("Cairo")
+    assert item(field(input, "tags"), 1).as_str() == .Some("b")
+    assert field(input, "tags").len() == 2
+    assert input.get("nope").is_none()
+}
+
+test "a good object passes and comes back whole" {
+    let schema = Schema.record([
+        Field.of("name", Schema.text_len(1, 20)),
+        Field.of("age", Schema.int_between(13, 120)),
+        Field.of("admin", Schema.optional(Schema.flag())),
+    ])
+    let input = object_of([("name", Value.of_str("sara")), ("age", Value.of_int(30))])
+    let outcome = check(schema, input)
+    assert outcome.is_valid()
+    assert outcome.issues().is_empty()
+    assert field(outcome.value().unwrap_or(Value.Null), "name").as_str() == .Some("sara")
+}
+
+test "a missing field names the path and the rule" {
+    let schema = Schema.record([Field.of("name", Schema.text()), Field.of("age", Schema.int())])
+    let outcome = check(schema, object_of([("name", Value.of_str("sara"))]))
+    assert !outcome.is_valid()
+    let issues = outcome.issues()
+    assert issues.len() == 1
+    assert issues[0].path == "age"
+    assert issues[0].rule == "required"
+    assert Issue.describe(issues[0].clone()) == "age: is required (got nothing)"
+}
+
+test "the wrong kind of value says what arrived" {
+    let outcome = check(Schema.int(), Value.of_str("30"))
+    assert !outcome.is_valid()
+    let issue = outcome.issues()[0]
+    assert issue.path == ""
+    assert issue.rule == "type"
+    assert issue.got == "\"30\""
+    assert Issue.describe(issue) == ": should be a whole number, got text (got \"30\")"
+}
+
+test "a number out of range shows both limits" {
+    let low = check(Schema.int_between(18, 99), Value.of_int(12))
+    assert Issue.describe(low.issues()[0].clone()) == ": must be at least 18, got 12 (got 12)"
+    let high = check(Schema.int_between(18, 99), Value.of_int(140))
+    assert Issue.describe(high.issues()[0].clone()) == ": must be at most 99, got 140 (got 140)"
+    assert check(Schema.int_between(18, 99), Value.of_int(18)).is_valid()
+}
+
+test "length is counted in characters, not bytes" {
+    let schema = Schema.text_len(1, 4)
+    assert check(schema, Value.of_str("سارة")).is_valid()
+    let long = check(schema, Value.of_str("سارة علي"))
+    assert !long.is_valid()
+    assert long.issues()[0].rule == "text.max"
+    assert long.issues()[0].message == "must be at most 4 characters, got 8"
+}
+
+test "one of a fixed set" {
+    let schema = Schema.one_of(["admin", "editor", "reader"])
+    assert check(schema, Value.of_str("editor")).is_valid()
+    let bad = check(schema, Value.of_str("owner"))
+    assert Issue.describe(bad.issues()[0].clone()) == ": must be one of \"admin\", \"editor\", \"reader\", got \"owner\" (got \"owner\")"
+}
+
+test "a nested problem carries the whole path" {
+    let schema = Schema.record([
+        Field.of("user", Schema.record([
+            Field.of("city", Schema.text_len(1, 10)),
+        ])),
+        Field.of("tags", Schema.list(Schema.text_len(1, 3))),
+    ])
+    let input = object_of([
+        ("user", object_of([("city", Value.of_int(5))])),
+        ("tags", list_of([Value.of_str("ok"), Value.of_str("toolong")])),
+    ])
+    let outcome = check(schema, input)
+    let issues = outcome.issues()
+    assert issues.len() == 2
+    assert issues[0].path == "user.city"
+    assert issues[0].rule == "type"
+    assert issues[1].path == "tags[1]"
+    assert issues[1].rule == "text.max"
+}
+
+test "a report is one line per problem" {
+    let schema = Schema.record([Field.of("a", Schema.int()), Field.of("b", Schema.int())])
+    let outcome = check(schema, object_of([]))
+    let report = Outcome.report(outcome)
+    assert report == "a: is required (got nothing)\nb: is required (got nothing)\n"
+}
+
+test "check_first keeps only the first problem" {
+    let schema = Schema.record([Field.of("a", Schema.int()), Field.of("b", Schema.int())])
+    let outcome = check_first(schema, object_of([]))
+    assert outcome.issues().len() == 1
+    assert outcome.issues()[0].path == "a"
+}
+
+test "a form body becomes a value" {
+    let input = parse_form("name=sara&age=30&tag=a&tag=b")
+    assert field(input, "name").as_str() == .Some("sara")
+    assert item(field(input, "tag"), 0).as_str() == .Some("a")
+    assert item(field(input, "tag"), 1).as_str() == .Some("b")
+    assert input.get("missing").is_none()
+}
+
+test "a form body decodes escapes and plus signs" {
+    assert decode("sara+ali") == "sara ali"
+    assert decode("%D8%B3%D8%A7%D8%B1%D8%A9") == "سارة"
+    assert decode("a%3Db") == "a=b"
+    assert decode("100%25") == "100%"
+    assert field(parse_form("q=a%3Db"), "q").as_str() == .Some("a=b")
+    assert field(parse_form("a=1&a=2&b=3"), "b").as_str() == .Some("3")
+}
+
+test "json text becomes a value" {
+    let input = Value.from_json_text("{\"name\":\"sara\",\"age\":30,\"tags\":[\"a\"]}")
+    assert input.is_some()
+    let value = input.clone().unwrap_or(Value.Null)
+    assert field(value, "name").as_str() == .Some("sara")
+    assert field(value, "age").as_int() == .Some(30)
+    assert item(field(value, "tags"), 0).as_str() == .Some("a")
+    assert Value.from_json_text("{not json}").is_none()
+}
+
+test "a value goes back to json text" {
+    let input = Value.from_json_text("{\"name\":\"sara\",\"age\":30}").unwrap_or(Value.Null)
+    let again = Value.from_json_text(Value.to_json_text(input)).unwrap_or(Value.Null)
+    assert field(again, "name").as_str() == .Some("sara")
+    assert field(again, "age").as_int() == .Some(30)
+}
+
+test "a parsed request body is checked in place" {
+    let schema = Schema.record([
+        Field.of("name", Schema.text_len(1, 20)),
+        Field.of("role", Schema.one_of(["admin", "reader"])),
+    ])
+    let outcome = check(schema, Value.from_json_text("{\"name\":\"sara\",\"role\":\"owner\"}").unwrap_or(Value.Null))
+    assert !outcome.is_valid()
+    assert outcome.issues()[0].path == "role"
+    assert outcome.issues()[0].rule == "one_of"
+}
+
+test "the readme program prints its two lines" {
+    assert demo() == "age: must be at least 13, got 12 (got 12)\nrole: must be one of \"admin\", \"editor\", \"reader\", got \"owner\" (got \"owner\")\n"
+}

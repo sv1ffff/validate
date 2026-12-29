@@ -1,0 +1,75 @@
+namespace validate
+
+/// Read a value that arrived as JSON text, such as a request body.
+pub fn Value.from_json_text(text: str) -> Option<Value> {
+    let parsed = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    .Some(Value.from_json(parsed))
+}
+
+/// Read a value that something else already parsed with std.json.
+pub fn Value.from_json(j: std.json.Value) -> Value {
+    match j {
+        .Null => Value.Null,
+        .Bool { value } => Value.Bool { flag: value },
+        .Number { value } => number_value(value.text),
+        .Str { value } => Value.Str { text: value.clone() },
+        .List { items } => {
+            let out = Vec.new<Value>()
+            for i in 0..std.buf.len(items) {
+                out.push(Value.from_json(std.buf.get(items, i).clone()))
+            }
+            Value.list_of(move out)
+        },
+        .Object { keys, values } => {
+            let entries = Map.new<str, Value>()
+            for i in 0..std.buf.len(keys) {
+                entries.insert(std.buf.get(keys, i).clone(), Value.from_json(std.buf.get(values, i).clone()))
+            }
+            Value.map_of(move entries)
+        },
+    }
+}
+
+fn number_value(text: str) -> Value {
+    let whole: Option<i64> = try std.num.parse_i64(text)
+    if whole is .Some(n) {
+        return Value.Int { num: n }
+    }
+    let fraction: Option<f64> = try std.num.parse_f64(text)
+    if fraction is .Some(f) {
+        return Value.Float { num: f }
+    }
+    Value.Float { num: 0.0 }
+}
+
+/// Back to a JSON value, so a checked value can be handed to whatever writes the response.
+pub fn Value.to_json(v: Value) -> std.json.Value {
+    match v {
+        Value.Null => std.json.Value.Null,
+        Value.Bool { flag } => std.json.Value.Bool { value: flag },
+        Value.Int { num } => std.json.Value.from_i64(num),
+        Value.Float { num } => std.json.Value.from_f64(num),
+        Value.Str { text } => std.json.Value.Str { value: text.clone() },
+        Value.List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, Value.to_json(items[i].clone()))
+            }
+            std.json.Value.List { items: out }
+        },
+        Value.Map { entries } => {
+            let keys = std.buf.new<str>()
+            let values = std.buf.new<std.json.Value>()
+            for key in entries.keys_view() {
+                std.buf.push(mut keys, key.clone())
+                std.buf.push(mut values, Value.to_json(entries.lookup_str(key.clone()) ?? Value.Null))
+            }
+            std.json.Value.Object { keys, values }
+        },
+    }
+}
+
+/// The value as JSON text.
+pub fn Value.to_json_text(v: Value) -> str {
+    Value.to_json(v).encode()
+}

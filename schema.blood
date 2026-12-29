@@ -1,0 +1,311 @@
+namespace validate
+
+/// One named field in a record.
+pub struct Field {
+    pub name: str,
+    pub schema: Schema,
+}
+
+pub fn Field.of(name: str, move schema: Schema) -> Field {
+    Field { name: name.clone(), schema }
+}
+
+/// What a value is allowed to look like.
+pub enum Schema {
+    Any,
+    Bool,
+    Int { min: Option<i64>, max: Option<i64> },
+    Number { min: Option<f64>, max: Option<f64> },
+    Text { min: u64, max: u64 },
+    OneOf { allowed: Vec<str> },
+    List { of: Schema },
+    Record { fields: Vec<Field> },
+    Optional { of: Schema },
+}
+
+pub fn Schema.any() -> Schema { Schema.Any }
+
+pub fn Schema.flag() -> Schema { Schema.Bool }
+
+pub fn Schema.int() -> Schema { Schema.Int { min: .None, max: .None } }
+
+pub fn Schema.int_between(min: i64, max: i64) -> Schema { Schema.Int { min: .Some(min), max: .Some(max) } }
+
+pub fn Schema.int_min(min: i64) -> Schema { Schema.Int { min: .Some(min), max: .None } }
+
+pub fn Schema.number() -> Schema { Schema.Number { min: .None, max: .None } }
+
+pub fn Schema.number_between(min: f64, max: f64) -> Schema { Schema.Number { min: .Some(min), max: .Some(max) } }
+
+pub fn Schema.text() -> Schema { Schema.Text { min: 0, max: 18446744073709551615 } }
+
+/// Text with a length range, counted in characters rather than bytes.
+pub fn Schema.text_len(min: u64, max: u64) -> Schema { Schema.Text { min, max } }
+
+/// One of a fixed set of strings.
+pub fn Schema.one_of(move allowed: Vec<str>) -> Schema { Schema.OneOf { allowed } }
+
+pub fn Schema.list(move of: Schema) -> Schema { Schema.List { of } }
+
+pub fn Schema.record(move fields: Vec<Field>) -> Schema { Schema.Record { fields } }
+
+/// The field may be missing or null.
+pub fn Schema.optional(move of: Schema) -> Schema { Schema.Optional { of } }
+
+/// One thing that was wrong with one place in the input.
+///
+/// The four parts are the point of the package: where it happened, which rule
+/// it broke, what actually arrived, and a sentence a person can act on.
+pub struct Issue {
+    pub path: str,
+    pub rule: str,
+    pub got: str,
+    pub message: str,
+}
+
+pub fn Issue.of(path: str, rule: str, got: str, message: str) -> Issue {
+    Issue { path: path.clone(), rule: rule.clone(), got: got.clone(), message: message.clone() }
+}
+
+/// One line a person can read, or a log line can carry.
+pub fn Issue.describe(i: Issue) -> str {
+    "${i.path}: ${i.message} (got ${i.got})"
+}
+
+/// The result of checking a value.
+pub enum Outcome {
+    Valid { value: Value },
+    Invalid { issues: Vec<Issue> },
+}
+
+pub fn Outcome.is_valid(o: Outcome) -> bool {
+    o is .Valid { .. }
+}
+
+pub fn Outcome.value(o: Outcome) -> Option<Value> {
+    if o is .Valid { value } {
+        return .Some(value.clone())
+    }
+    .None
+}
+
+pub fn Outcome.issues(o: Outcome) -> Vec<Issue> {
+    if o is .Invalid { issues } {
+        return issues.clone()
+    }
+    Vec.new<Issue>()
+}
+
+/// Every problem on its own line, ready to log or print.
+pub fn Outcome.report(o: Outcome) -> str {
+    let out = ""
+    for i in o.issues() {
+        out.push(i.describe())
+        out.push("\n")
+    }
+    out
+}
+
+/// Check a value against a schema.
+pub fn check(s: Schema, v: Value) -> Outcome {
+    let issues = Vec.new<Issue>()
+    walk(s, v, "", mut issues)
+    if issues.is_empty() {
+        return .Valid { value: v.clone() }
+    }
+    .Invalid { issues }
+}
+
+/// Check a value and keep the first problem only, for cases where one is enough.
+pub fn check_first(s: Schema, v: Value) -> Outcome {
+    let issues = Vec.new<Issue>()
+    walk(s, v, "", mut issues)
+    if issues.is_empty() {
+        return .Valid { value: v.clone() }
+    }
+    let first = Vec.new<Issue>()
+    first.push(issues[0].clone())
+    .Invalid { issues: first }
+}
+
+fn join(prefix: str, name: str) -> str {
+    if prefix.is_empty() {
+        return name.clone()
+    }
+    "${prefix}.${name}"
+}
+
+fn index_path(prefix: str, i: u64) -> str {
+    if prefix.is_empty() {
+        return "[${std.text.show(i)}]"
+    }
+    "${prefix}[${std.text.show(i)}]"
+}
+
+fn wrong(kind: str, v: Value, path: str, mut issues: Vec<Issue>) {
+    issues.push(Issue.of(
+        path,
+        "type",
+        Value.show(v),
+        "should be ${kind}, got ${Value.kind_name(v)}",
+    ))
+}
+
+fn walk(s: Schema, v: Value, path: str, mut issues: Vec<Issue>) {
+    match s {
+        Schema.Any => (),
+        Schema.Bool => {
+            if v is .Bool { .. } {
+                return
+            }
+            wrong("true or false", v, path, mut issues)
+        },
+        Schema.Int { min, max } => {
+            if v is .Int { num } {
+                if min is .Some(lo) {
+                    if num < lo {
+                        issues.push(Issue.of(
+                            path,
+                            "int.min",
+                            Value.show(v),
+                            "must be at least ${std.text.show(lo)}, got ${std.text.show(num)}",
+                        ))
+                    }
+                }
+                if max is .Some(hi) {
+                    if num > hi {
+                        issues.push(Issue.of(
+                            path,
+                            "int.max",
+                            Value.show(v),
+                            "must be at most ${std.text.show(hi)}, got ${std.text.show(num)}",
+                        ))
+                    }
+                }
+                return
+            }
+            wrong("a whole number", v, path, mut issues)
+        },
+        Schema.Number { min, max } => {
+            if v is .Float { num } {
+                check_number(num, min, max, v, path, mut issues)
+                return
+            }
+            if v is .Int { num } {
+                check_number(num.to_f64(), min, max, v, path, mut issues)
+                return
+            }
+            wrong("a number", v, path, mut issues)
+        },
+        Schema.Text { min, max } => {
+            if v is .Str { text } {
+                let n = char_count(text)
+                if n < min {
+                    issues.push(Issue.of(
+                        path,
+                        "text.min",
+                        Value.show(v),
+                        "must be at least ${std.text.show(min)} characters, got ${std.text.show(n)}",
+                    ))
+                }
+                if n > max {
+                    issues.push(Issue.of(
+                        path,
+                        "text.max",
+                        Value.show(v),
+                        "must be at most ${std.text.show(max)} characters, got ${std.text.show(n)}",
+                    ))
+                }
+                return
+            }
+            wrong("text", v, path, mut issues)
+        },
+        Schema.OneOf { allowed } => {
+            if v is .Str { text } {
+                if allowed.contains(text) {
+                    return
+                }
+                issues.push(Issue.of(
+                    path,
+                    "one_of",
+                    Value.show(v),
+                    "must be one of ${quoted_list(allowed)}, got ${Value.show(v)}",
+                ))
+                return
+            }
+            wrong("one of ${quoted_list(allowed)}", v, path, mut issues)
+        },
+        Schema.List { of } => {
+            if v is .List { items } {
+                for i in 0..items.len() {
+                    walk(of, items[i], index_path(path, i), mut issues)
+                }
+                return
+            }
+            wrong("a list", v, path, mut issues)
+        },
+        Schema.Record { fields } => {
+            if v is .Map { entries } {
+                for f in fields {
+                    let field_path = join(path, f.name)
+                    if entries.lookup(f.name.clone()) is .Some(found) {
+                        walk(f.schema, found, field_path, mut issues)
+                    } else if !is_optional(f.schema) {
+                        issues.push(Issue.of(
+                            field_path,
+                            "required",
+                            "nothing",
+                            "is required",
+                        ))
+                    }
+                }
+                return
+            }
+            wrong("an object", v, path, mut issues)
+        },
+        Schema.Optional { of } => {
+            if v is .Null {
+                return
+            }
+            walk(of, v, path, mut issues)
+        },
+    }
+}
+
+fn is_optional(s: Schema) -> bool {
+    s is .Optional { .. }
+}
+
+fn check_number(num: f64, min: Option<f64>, max: Option<f64>, v: Value, path: str, mut issues: Vec<Issue>) {
+    if min is .Some(lo) {
+        if num < lo {
+            issues.push(Issue.of(
+                path,
+                "number.min",
+                Value.show(v),
+                "must be at least ${std.text.show(lo)}, got ${std.text.show(num)}",
+            ))
+        }
+    }
+    if max is .Some(hi) {
+        if num > hi {
+            issues.push(Issue.of(
+                path,
+                "number.max",
+                Value.show(v),
+                "must be at most ${std.text.show(hi)}, got ${std.text.show(num)}",
+            ))
+        }
+    }
+}
+
+fn quoted_list(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("\"${items[i]}\"")
+    }
+    out
+}

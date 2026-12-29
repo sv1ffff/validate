@@ -1,0 +1,10 @@
+namespace validate
+
+// Check input against a schema and get back either the value or the list of
+// problems, each with the path it happened at, the rule it broke, the value
+// that arrived and a sentence a person can read.
+//
+// value.blood  the Value type, its accessors and its text form
+// schema.blood Schema, Field, Issue, Outcome and the checker
+// json.blood   a bridge to std.json, in both directions
+// form.blood   a bridge to query strings and url-encoded bodies

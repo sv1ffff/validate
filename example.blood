@@ -1,0 +1,16 @@
+namespace validate
+
+/// A signup body arriving as JSON, checked, with every problem reported.
+pub fn demo() -> str {
+    let schema = Schema.record([
+        Field.of("name", Schema.text_len(1, 40)),
+        Field.of("age", Schema.int_between(13, 120)),
+        Field.of("role", Schema.one_of(["admin", "editor", "reader"])),
+    ])
+    let input = Value.from_json_text("{\"name\":\"sara\",\"age\":12,\"role\":\"owner\"}") ?? Value.Null
+    let outcome = check(schema, input)
+    if outcome.is_valid() {
+        return "ok"
+    }
+    Outcome.report(outcome)
+}

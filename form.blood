@@ -1,0 +1,94 @@
+namespace validate
+
+/// Read an `application/x-www-form-urlencoded` body or a query string.
+///
+/// A key that appears more than once becomes a list, in the order it arrived.
+pub fn parse_form(text: str) -> Value {
+    let pairs = Vec.new<(str, str)>()
+    for part in text.split("&") {
+        if part.is_empty() {
+            continue
+        }
+        let pair = split_pair(part)
+        pairs.push(pair)
+    }
+    let keys = Vec.new<str>()
+    for p in pairs {
+        if !keys.contains(p.0.clone()) {
+            keys.push(p.0.clone())
+        }
+    }
+    let entries = Map.new<str, Value>()
+    for key in keys {
+        let seen = Vec.new<str>()
+        for p in pairs {
+            if p.0 == key {
+                seen.push(p.1.clone())
+            }
+        }
+        if seen.len() == 1 {
+            entries.insert(key.clone(), Value.of_str(seen[0]))
+        } else {
+            let items = Vec.new<Value>()
+            for s in seen {
+                items.push(Value.of_str(s))
+            }
+            entries.insert(key.clone(), Value.list_of(move items))
+        }
+    }
+    Value.map_of(move entries)
+}
+
+fn split_pair(part: str) -> (str, str) {
+    let pieces = part.split("=")
+    if pieces.len() <= 1 {
+        return (decode(part), "")
+    }
+    let value = ""
+    for i in 1..pieces.len() {
+        if i > 1 {
+            value.push("=")
+        }
+        value.push(pieces[i])
+    }
+    (decode(pieces[0]), decode(value))
+}
+
+/// Undo `%XX` escapes and turn `+` back into a space.
+pub fn decode(text: str) -> str {
+    let bytes = Vec.new<u8>()
+    let i = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        if b == 37 && i + 2 < n {
+            let hi = hex(text.byte(i + 1))
+            let lo = hex(text.byte(i + 2))
+            if hi >= 0 && lo >= 0 {
+                bytes.push((hi * 16 + lo).to_u8())
+                i += 3
+                continue
+            }
+        }
+        if b == 43 {
+            bytes.push(32)
+        } else {
+            bytes.push(b)
+        }
+        i += 1
+    }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return text.clone() }
+}
+
+fn hex(b: u8) -> i64 {
+    if b >= 48 && b <= 57 {
+        return (b - 48).to_i64()
+    }
+    if b >= 97 && b <= 102 {
+        return (b - 97).to_i64() + 10
+    }
+    if b >= 65 && b <= 70 {
+        return (b - 65).to_i64() + 10
+    }
+    -1
+}
