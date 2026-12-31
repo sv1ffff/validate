@@ -1,5 +1,7 @@
 # validate
 
+[![BloodPkg](https://bloodpkg.org/badge/sv1ffff/validate.svg)](https://bloodpkg.org/pkg/sv1ffff/validate/)
+
 Checks input against a schema and tells you exactly what is wrong with it.
 
 Every failure comes back as a problem with four parts: the path inside the
